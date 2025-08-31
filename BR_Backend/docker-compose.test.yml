@@ -1,0 +1,133 @@
+version: '3.8'
+
+services:
+  # Test PostgreSQL Database
+  postgres_test:
+    image: postgres:15-alpine
+    container_name: book_review_postgres_test
+    environment:
+      POSTGRES_DB: book_review_test
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: test_password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+      - ./prisma/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql
+    networks:
+      - test_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test_user -d book_review_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Test Redis Instance
+  redis_test:
+    image: redis:7-alpine
+    container_name: book_review_redis_test
+    command: redis-server --appendonly yes --requirepass test_redis_password
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_test_data:/data
+    networks:
+      - test_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # Test Backend Service
+  backend_test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    container_name: book_review_backend_test
+    environment:
+      NODE_ENV: test
+      PORT: 3001
+      DATABASE_URL: postgresql://test_user:test_password@postgres_test:5432/book_review_test
+      DATABASE_HOST: postgres_test
+      REDIS_HOST: redis_test
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: test_redis_password
+      JWT_SECRET: test_jwt_secret_key_for_testing_only
+      JWT_EXPIRES_IN: 1h
+      JWT_REFRESH_EXPIRES_IN: 7d
+      SESSION_SECRET: test_session_secret_for_testing_only
+      LOG_LEVEL: error
+      LOG_FILE_ENABLED: false
+      CORS_ORIGIN: http://localhost:3000
+      RATE_LIMIT_WINDOW_MS: 900000
+      RATE_LIMIT_MAX_REQUESTS: 100
+      # Disable feature flags for testing
+      ENABLE_AI_RECOMMENDATIONS: false
+      ENABLE_FILE_UPLOADS: false
+      ENABLE_ANALYTICS: false
+      ENABLE_CACHING: false
+      ENABLE_RATE_LIMITING: false
+      ENABLE_LOGGING: false
+      ENABLE_MONITORING: false
+      ENABLE_SECURITY_HEADERS: false
+      ENABLE_COMPRESSION: false
+      ENABLE_HTTP_LOGGING: false
+    ports:
+      - "3001:3001"
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - ./logs:/app/logs
+      - ./coverage:/app/coverage
+      - ./test-results:/app/test-results
+    networks:
+      - test_network
+    depends_on:
+      postgres_test:
+        condition: service_healthy
+      redis_test:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    command: >
+      sh -c "
+        echo 'Waiting for services to be ready...' &&
+        sleep 10 &&
+        echo 'Running database migrations...' &&
+        npx prisma migrate deploy &&
+        echo 'Running tests...' &&
+        npm run test:coverage
+      "
+
+  # Test Coverage Report Server
+  coverage_server:
+    image: nginx:alpine
+    container_name: book_review_coverage_server
+    ports:
+      - "8080:80"
+    volumes:
+      - ./coverage:/usr/share/nginx/html
+      - ./nginx.test.conf:/etc/nginx/nginx.conf
+    networks:
+      - test_network
+    depends_on:
+      - backend_test
+
+volumes:
+  postgres_test_data:
+    driver: local
+  redis_test_data:
+    driver: local
+
+networks:
+  test_network:
+    driver: bridge
+    name: book_review_test_network

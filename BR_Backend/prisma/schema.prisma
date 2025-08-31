@@ -1,0 +1,657 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL") // Format: postgresql://username:password@host:port/database
+}
+
+// Enhanced User model with social features
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  password      String   // For backward compatibility with services
+  username      String?  // Optional username
+  name          String
+  bio           String?
+  avatarUrl     String?
+  dateOfBirth   DateTime?
+  location      String?
+  website       String?
+  socialLinks   Json?    // Twitter, Instagram, Goodreads, etc.
+  preferences   Json?    // Reading preferences, notification settings
+  isVerified    Boolean  @default(false)
+  isPremium     Boolean  @default(false)
+  lastActive    DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  reviews       Review[]
+  favorites     Favorite[]
+  recommendations Recommendation[]
+  userFeedback  UserFeedback[]
+  readingLists  ReadingList[]
+  bookShelves   BookShelf[]
+  followers     Follow[]     @relation("UserFollowers")
+  following     Follow[]     @relation("UserFollowing")
+  bookClubs     BookClubMember[]
+  notifications Notification[]
+  achievements  UserAchievement[]
+  readingGoals  ReadingGoal[]
+  bookNotes     BookNote[]
+  bookHighlights BookHighlight[]
+  bookProgress  BookProgress[]
+  wishlist     WishlistItem[]
+  helpfulVotes ReviewHelpfulVote[]
+  searchHistory SearchHistory[]
+  userActivity UserActivity[]
+  userBehaviors UserBehavior[]
+
+  @@map("users")
+}
+
+// Enhanced Book model with series support
+model Book {
+  id              String   @id @default(cuid())
+  title           String
+  author          String
+  authorId        String?  // For author relationship tracking
+  coAuthors       String[] // Multiple authors
+  isbn            String?  @unique
+  isbn13          String?  @unique
+  publisher       String?
+  publishedYear   Int?
+  publishedDate   DateTime?
+  genres          String[]  // Multiple genres
+  genre           String?  // Single genre for backward compatibility
+  subGenres      String[]  // Multiple sub-genres
+  tags           String[]  // User-generated tags
+  language       String    @default("English")
+  pageCount      Int?
+  wordCount      Int?
+  readingLevel   String?   // Beginner, Intermediate, Advanced
+  targetAudience String?   // Children, Young Adult, Adult
+  awards         String[]  // Literary awards
+  description    String
+  summary        String?   // Short summary
+  excerpt        String?   // Book excerpt
+  coverImageUrl  String?
+  coverImageAlt  String?
+  coverImage     String?   // Alternative field name for backward compatibility
+  bookFormat     String    @default("Paperback") // Hardcover, Paperback, E-book, Audiobook
+  price          Decimal?  @db.Decimal(10, 2)
+  currency       String    @default("USD")
+  availability   String    @default("Available") // Available, Out of Stock, Pre-order
+  isbn10         String?
+  asin           String?   // Amazon ASIN
+  goodreadsId    String?   // Goodreads ID
+  openLibraryId  String?   // Open Library ID
+  worldCatId     String?   // WorldCat ID
+  seriesId       String?   // Reference to series
+  seriesOrder    Int?      // Order in series
+  isDeleted      Boolean   @default(false)
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relations
+  reviews        Review[]
+  favorites      Favorite[]
+  recommendations Recommendation[]
+  userFeedback   UserFeedback[]
+  readingLists   ReadingListItem[]
+  bookShelves    BookShelfItem[]
+  bookNotes      BookNote[]
+  bookHighlights BookHighlight[]
+  bookProgress   BookProgress[]
+  wishlistItems  WishlistItem[]
+  series         BookSeries? @relation(fields: [seriesId], references: [id])
+  bookClubs      BookClubBook[]
+  analytics      BookAnalytics?
+  bookViews      BookView[]
+
+  @@map("books")
+}
+
+// Book Series model
+model BookSeries {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  author      String?
+  totalBooks  Int      @default(0)
+  isComplete  Boolean  @default(false)
+  coverImageUrl String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  books       Book[]
+
+  @@map("book_series")
+}
+
+// Enhanced Review model with helpful votes
+model Review {
+  id          String   @id @default(cuid())
+  bookId      String
+  userId      String
+  rating      Int      @db.SmallInt
+  title       String?  // Review title
+  text        String   // Review text content
+  comment     String?  // Legacy field for backward compatibility
+  content     String?  // Alternative field name for backward compatibility
+  isSpoiler   Boolean  @default(false)
+  isVerified  Boolean  @default(false) // Verified purchase
+  helpfulVotes Int     @default(0)
+  totalVotes  Int      @default(0)
+  isEdited    Boolean  @default(false)
+  editedAt    DateTime?
+  deletedAt   DateTime?  // Soft deletion timestamp
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  book        Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  helpfulVotesList ReviewHelpfulVote[]
+
+  @@unique([bookId, userId])
+  @@map("reviews")
+}
+
+// Review helpful votes
+model ReviewHelpfulVote {
+  id        String   @id @default(cuid())
+  reviewId  String
+  userId    String
+  isHelpful Boolean
+  createdAt DateTime @default(now())
+
+  // Relations
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([reviewId, userId])
+  @@map("review_helpful_votes")
+}
+
+// Enhanced Favorite model
+model Favorite {
+  id        String   @id @default(cuid())
+  userId    String
+  bookId    String
+  createdAt DateTime @default(now())
+  notes     String?  // Personal notes about the book
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book      Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@map("favorites")
+}
+
+// Enhanced Recommendation model
+model Recommendation {
+  id          String   @id @default(cuid())
+  userId      String
+  bookId      String
+  score       Float    @db.DoublePrecision
+  reason      String
+  algorithm   String   // AI, rule-based, collaborative, etc.
+  isRead      Boolean  @default(false)
+  readAt      DateTime?
+  feedback    Int?     // User feedback on recommendation (1-5)
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+
+  // Relations
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book       Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@map("recommendations")
+}
+
+// Enhanced User Feedback model
+model UserFeedback {
+  id           String   @id @default(cuid())
+  userId       String
+  bookId       String
+  rating       Int      @db.SmallInt
+  feedback     String?
+  feedbackType String   // RECOMMENDATION, SEARCH, UI, etc.
+  createdAt    DateTime @default(now())
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book        Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("user_feedback")
+}
+
+// Reading Lists (like Goodreads lists)
+model ReadingList {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  isPublic    Boolean  @default(true)
+  isDefault   Boolean  @default(false)
+  sortOrder   String   @default("custom") // custom, title, author, rating, date
+  tags        String[] // Tags for categorization
+  color       String?  // Hex color for UI
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       ReadingListItem[]
+
+  @@map("reading_lists")
+}
+
+model ReadingListItem {
+  id            String   @id @default(cuid())
+  readingListId String
+  bookId        String
+  addedAt       DateTime @default(now())
+  notes         String?
+  rating        Int?     @db.SmallInt
+  sortOrder     Int      @default(0)
+
+  // Relations
+  readingList   ReadingList @relation(fields: [readingListId], references: [id], onDelete: Cascade)
+  book          Book        @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([readingListId, bookId])
+  @@map("reading_list_items")
+}
+
+// Book Shelves (like Goodreads shelves)
+model BookShelf {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  isPublic    Boolean  @default(true)
+  color       String?  // Hex color for UI
+  icon        String?  // Icon name
+  tags        String[] // Tags for categorization
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       BookShelfItem[]
+
+  @@map("book_shelves")
+}
+
+model BookShelfItem {
+  id          String   @id @default(cuid())
+  bookShelfId String
+  bookId      String
+  status      String   @default("to-read") // to-read, reading, completed, abandoned
+  addedAt     DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  notes       String?
+  rating      Int?     @db.SmallInt
+  startDate   DateTime?
+  finishDate  DateTime?
+
+  // Relations
+  bookShelf   BookShelf @relation(fields: [bookShelfId], references: [id], onDelete: Cascade)
+  book        Book      @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([bookShelfId, bookId])
+  @@map("book_shelf_items")
+}
+
+// Social Features - Follow system
+model Follow {
+  id          String   @id @default(cuid())
+  followerId  String
+  followingId String
+  createdAt   DateTime @default(now())
+
+  // Relations
+  follower    User     @relation("UserFollowers", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("UserFollowing", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+  @@map("follows")
+}
+
+// Book Clubs
+model BookClub {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  isPublic    Boolean  @default(true)
+  maxMembers  Int?
+  currentBook String?
+  nextMeeting DateTime?
+  rules       String?
+  coverImageUrl String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  members     BookClubMember[]
+  books       BookClubBook[]
+
+  @@map("book_clubs")
+}
+
+model BookClubMember {
+  id         String   @id @default(cuid())
+  bookClubId String
+  userId     String
+  role       String   @default("member") // admin, moderator, member
+  joinedAt   DateTime @default(now())
+  isActive   Boolean  @default(true)
+
+  // Relations
+  bookClub   BookClub @relation(fields: [bookClubId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([bookClubId, userId])
+  @@map("book_club_members")
+}
+
+model BookClubBook {
+  id         String   @id @default(cuid())
+  bookClubId String
+  bookId     String
+  assignedAt DateTime @default(now())
+  discussionDate DateTime?
+  notes      String?
+
+  // Relations
+  bookClub   BookClub @relation(fields: [bookClubId], references: [id], onDelete: Cascade)
+  book       Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([bookClubId, bookId])
+  @@map("book_club_books")
+}
+
+// Notifications System
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String
+  type        String   // review, favorite, recommendation, system, etc.
+  title       String
+  message     String
+  data        Json?    // Additional notification data (legacy field)
+  metadata    Json?    // Additional notification data
+  priority    String   @default("medium") // low, medium, high
+  isRead      Boolean  @default(false)
+  readAt      DateTime? // When notification was read
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+// Achievements system
+model Achievement {
+  id          String   @id @default(cuid())
+  name        String
+  description String
+  icon        String
+  points      Int      @default(0)
+  criteria    Json     // Achievement criteria
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  // Relations
+  userAchievements UserAchievement[]
+
+  @@map("achievements")
+}
+
+model UserAchievement {
+  id            String   @id @default(cuid())
+  userId        String
+  achievementId String
+  earnedAt      DateTime @default(now())
+  progress      Int      @default(100) // Progress percentage
+
+  // Relations
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement  Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+  @@map("user_achievements")
+}
+
+// Reading Goals
+model ReadingGoal {
+  id          String   @id @default(cuid())
+  userId      String
+  title       String
+  target      Int      // Target value
+  currentProgress Int  @default(0)
+  type        String   // books, pages, hours, minutes
+  deadline    DateTime?
+  description String?
+  isActive    Boolean  @default(true)
+  isCompleted Boolean  @default(false)
+  completedAt DateTime?
+  reminderFrequency String @default("weekly") // daily, weekly, monthly
+  lastUpdated DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("reading_goals")
+}
+
+// Book Notes and Highlights
+model BookNote {
+  id        String   @id @default(cuid())
+  userId    String
+  bookId    String
+  page      Int?
+  chapter   String?
+  note      String
+  isPrivate Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book      Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("book_notes")
+}
+
+model BookHighlight {
+  id        String   @id @default(cuid())
+  userId    String
+  bookId    String
+  page      Int?
+  chapter   String?
+  text      String
+  color     String   @default("#FFD700") // Highlight color
+  isPrivate Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book      Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("book_highlights")
+}
+
+// Reading Progress Tracking
+model BookProgress {
+  id          String   @id @default(cuid())
+  userId      String
+  bookId      String
+  currentPage Int      @default(0)
+  totalPages  Int?
+  pagesRead   Int      @default(0)
+  percentage  Float    @default(0)
+  status      String   @default("reading") // reading, completed, paused, abandoned
+  readingTimeMinutes Int @default(0)
+  startedAt   DateTime @default(now())
+  completedAt DateTime?
+  lastReadDate DateTime @default(now())
+  estimatedCompletionDate DateTime?
+  readingSpeed Float?  // pages per minute
+  mood        String?  // excited, interested, neutral, bored, frustrated
+  location    String?  // Where the reading happened
+  device      String?  // Device used for reading
+  notes       String?
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book        Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@map("book_progress")
+}
+
+// Wishlist
+model WishlistItem {
+  id          String   @id @default(cuid())
+  userId      String
+  bookId      String
+  priority    String   @default("medium") // high, medium, low
+  notes       String?
+  addedAt     DateTime @default(now())
+  isPurchased Boolean  @default(false)
+  purchasedAt DateTime?
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book        Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@map("wishlist_items")
+}
+
+// Analytics and Statistics
+model BookAnalytics {
+  id                String   @id @default(cuid())
+  bookId            String   @unique
+  viewCount         Int      @default(0)
+  lastViewedAt      DateTime @default(now())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  book              Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("book_analytics")
+}
+
+// Search History for personalization
+model SearchHistory {
+  id        String   @id @default(cuid())
+  userId    String
+  query     String
+  resultsCount Int   // Number of results
+  filters   Json?    // Applied filters
+  clicked   String?  // Book ID if user clicked on a result
+  createdAt DateTime @default(now())
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("search_history")
+}
+
+// API Rate Limiting
+model RateLimit {
+  id        String   @id @default(cuid())
+  ip        String
+  endpoint  String
+  count     Int      @default(1)
+  resetAt   DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([ip, endpoint])
+  @@map("rate_limits")
+}
+
+// User Activity Tracking
+model UserActivity {
+  id          String   @id @default(cuid())
+  userId      String
+  activityType String
+  data        Json?    // Additional activity data
+  timestamp   DateTime @default(now())
+  metadata    Json?    // Additional metadata
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_activities")
+}
+
+// Book View Tracking
+model BookView {
+  id          String   @id @default(cuid())
+  bookId      String
+  userId      String?
+  source      String   @default("direct") // search, recommendation, direct, etc.
+  viewedAt    DateTime @default(now())
+  referrer    String?
+  userAgent   String?
+  ipAddress   String?
+  sessionId   String?
+  viewDuration Int?    // Duration in seconds
+  scrollDepth Int?     // Percentage scrolled
+  interactionType String @default("view")
+
+  // Relations
+  book        Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("book_views")
+}
+
+// Search Analytics
+model SearchAnalytics {
+  id              String   @id @default(cuid())
+  query           String
+  resultsCount    Int      @default(0)
+  clickedResults  String[] // Array of clicked book IDs
+  timeSpent       Int?     // Time spent on search results in seconds
+  filters         Json?    // Applied search filters
+  timestamp       DateTime @default(now())
+  userId          String?  // Optional user ID for authenticated searches
+
+  @@map("search_analytics")
+}
+
+// User Behavior Tracking for Analytics
+model UserBehavior {
+  id          String   @id @default(cuid())
+  userId      String
+  action      String   // review, favorite, search, view, etc.
+  target      String   // book ID, page URL, etc.
+  metadata    Json?    // Additional behavior data
+  timestamp   DateTime @default(now())
+
+  // Relations
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_behaviors")
+}

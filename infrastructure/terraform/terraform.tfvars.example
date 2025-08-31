@@ -1,0 +1,51 @@
+# Book Review Platform Infrastructure Configuration
+# Copy this file to terraform.tfvars and update the values
+
+# AWS Configuration
+aws_region = "us-east-1"
+environment = "dev"
+
+# VPC Configuration
+vpc_cidr = "10.0.0.0/16"
+availability_zones = ["us-east-1a", "us-east-1b"]
+public_subnet_cidrs = ["10.0.1.0/24", "10.0.2.0/24"]
+private_subnet_cidrs = ["10.0.10.0/24", "10.0.11.0/24"]
+database_subnet_cidrs = ["10.0.20.0/24", "10.0.21.0/24"]
+
+# Database Configuration
+db_username = "your_db_username"
+db_password = "your_secure_db_password"
+db_instance_class = "db.t3.micro"
+db_allocated_storage = 20
+
+# Redis Configuration
+redis_password = "your_secure_redis_password"
+redis_node_type = "cache.t3.micro"
+
+# ECS Configuration
+backend_image = "your-account.dkr.ecr.us-east-1.amazonaws.com/book-review-backend:latest"
+frontend_image = "your-account.dkr.ecr.us-east-1.amazonaws.com/book-review-frontend:latest"
+
+backend_cpu = 256
+backend_memory = 512
+frontend_cpu = 256
+frontend_memory = 512
+
+backend_desired_count = 2
+frontend_desired_count = 2
+
+# Load Balancer Configuration
+domain_name = "bookreview.yourdomain.com"
+certificate_arn = "" # Leave empty to auto-generate certificate
+
+# Monitoring Configuration
+enable_monitoring = true
+enable_logging = true
+
+# Common Tags
+common_tags = {
+  Project     = "book-review-platform"
+  ManagedBy   = "terraform"
+  Owner       = "devops-team"
+  Environment = "dev"
+}

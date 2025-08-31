@@ -1,0 +1,381 @@
+name: Infrastructure Pipeline - Create Application Resources
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'infrastructure/**' ]
+  pull_request:
+    branches: [ main ]
+    paths: [ 'infrastructure/**' ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy infrastructure to'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      action:
+        description: 'Action to perform'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+      create_resources:
+        description: 'Create additional resources (ECR, Secrets, etc.)'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  TF_VERSION: '1.5.0'
+  AWS_REGION: 'us-east-1'
+  ECR_REPOSITORIES: 'book-review-backend,book-review-frontend'
+
+jobs:
+  # Job 1: Infrastructure as Code
+  terraform:
+    name: 'Terraform Infrastructure'
+    runs-on: ubuntu-latest
+    
+    defaults:
+      run:
+        working-directory: ./infrastructure/terraform
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Init
+        run: terraform init
+        env:
+          TF_VAR_db_username: ${{ secrets.TF_VAR_db_username }}
+          TF_VAR_db_password: ${{ secrets.TF_VAR_db_password }}
+          TF_VAR_redis_password: ${{ secrets.TF_VAR_redis_password }}
+
+      - name: Terraform Format Check
+        run: terraform fmt -check
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        id: plan
+        run: |
+          terraform plan \
+            -var="environment=${{ github.event.inputs.environment || 'dev'}" \
+            -out=tfplan
+        env:
+          TF_VAR_db_username: ${{ secrets.TF_VAR_db_username }}
+          TF_VAR_db_password: ${{ secrets.TF_VAR_db_password }}
+          TF_VAR_redis_password: ${{ secrets.TF_VAR_redis_password }}
+
+      - name: Upload Terraform Plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-plan
+          path: ./infrastructure/terraform/tfplan
+
+      - name: Comment Plan on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const output = `#### Terraform Infrastructure Plan 📋
+            
+            **Environment:** ${{ github.event.inputs.environment || 'dev' }}
+            **Action:** ${{ github.event.inputs.action || 'plan' }}
+            
+            \`\`\`\n
+            ${process.env.PLAN}
+            \n\`\`\`
+            
+            <details><summary>Show Full Plan</summary>
+            
+            \`\`\`hcl
+            ${process.env.PLAN}
+            \`\`\`
+            
+            </details>`;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            })
+        env:
+          PLAN: ${{ steps.plan.outputs.stdout }}
+
+      - name: Terraform Apply
+        if: github.event.inputs.action == 'apply' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: terraform apply -auto-approve tfplan
+        env:
+          TF_VAR_db_username: ${{ secrets.TF_VAR_db_username }}
+          TF_VAR_db_password: ${{ secrets.TF_VAR_db_password }}
+          TF_VAR_redis_password: ${{ secrets.TF_VAR_redis_password }}
+
+      - name: Terraform Destroy
+        if: github.event.inputs.action == 'destroy'
+        run: terraform destroy -auto-approve
+        env:
+          TF_VAR_db_username: ${{ secrets.TF_VAR_db_password }}
+          TF_VAR_db_password: ${{ secrets.TF_VAR_db_password }}
+          TF_VAR_redis_password: ${{ secrets.TF_VAR_redis_password }}
+
+      - name: Get Terraform Outputs
+        if: github.event.inputs.action == 'apply' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        id: outputs
+        run: |
+          echo "vpc_id=$(terraform output -raw vpc_id)" >> $GITHUB_OUTPUT
+          echo "ecs_cluster_name=$(terraform output -raw ecs_cluster_name)" >> $GITHUB_OUTPUT
+          echo "alb_dns_name=$(terraform output -raw alb_dns_name)" >> $GITHUB_OUTPUT
+          echo "db_endpoint=$(terraform output -raw db_endpoint)" >> $GITHUB_OUTPUT
+          echo "redis_endpoint=$(terraform output -raw redis_endpoint)" >> $GITHUB_OUTPUT
+
+  # Job 2: Create Additional Resources
+  create_resources:
+    name: 'Create Additional Resources'
+    runs-on: ubuntu-latest
+    needs: terraform
+    if: ${{ github.event.inputs.create_resources != false }}
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create ECR Repositories
+        run: |
+          for repo in ${ECR_REPOSITORIES//,/ }; do
+            echo "Creating ECR repository: $repo"
+            aws ecr create-repository \
+              --repository-name "$repo" \
+              --image-scanning-configuration scanOnPush=true \
+              --encryption-configuration encryptionType=AES256 \
+              --region ${{ env.AWS_REGION }} || echo "Repository $repo already exists"
+          done
+
+      - name: Create AWS Secrets
+        run: |
+          # Create database credentials secret
+          aws secretsmanager create-secret \
+            --name "book-review/db-credentials" \
+            --description "Database credentials for Book Review Platform" \
+            --secret-string "{\"username\":\"${{ secrets.TF_VAR_db_username }}\",\"password\":\"${{ secrets.TF_VAR_db_password }}\"}" \
+            --region ${{ env.AWS_REGION }} || echo "Secret already exists"
+          
+          # Create Redis credentials secret
+          aws secretsmanager create-secret \
+            --name "book-review/redis-credentials" \
+            --description "Redis credentials for Book Review Platform" \
+            --secret-string "{\"password\":\"${{ secrets.TF_VAR_redis_password }}\"}" \
+            --region ${{ env.AWS_REGION }} || echo "Secret already exists"
+
+      - name: Create S3 Bucket for Application Assets
+        run: |
+          BUCKET_NAME="book-review-app-assets-${{ github.event.inputs.environment || 'dev' }}-$(aws sts get-caller-identity --query Account --output text)"
+          
+          aws s3 mb "s3://$BUCKET_NAME" --region ${{ env.AWS_REGION }} || echo "Bucket already exists"
+          
+          # Enable versioning
+          aws s3api put-bucket-versioning \
+            --bucket "$BUCKET_NAME" \
+            --versioning-configuration Status=Enabled \
+            --region ${{ env.AWS_REGION }}
+          
+          # Enable encryption
+          aws s3api put-bucket-encryption \
+            --bucket "$BUCKET_NAME" \
+            --server-side-encryption-configuration '{
+              "Rules": [
+                {
+                  "ApplyServerSideEncryptionByDefault": {
+                    "SSEAlgorithm": "AES256"
+                  }
+                }
+              ]
+            }' \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Create CloudWatch Log Groups
+        run: |
+          # Create log groups for ECS services
+          aws logs create-log-group \
+            --log-group-name "/ecs/${{ github.event.inputs.environment || 'dev' }}-book-review-backend" \
+            --region ${{ env.AWS_REGION }} || echo "Log group already exists"
+          
+          aws logs create-log-group \
+            --log-group-name "/ecs/${{ github.event.inputs.environment || 'dev' }}-book-review-frontend" \
+            --region ${{ env.AWS_REGION }} || echo "Log group already exists"
+
+  # Job 3: Verify Infrastructure
+  verify_infrastructure:
+    name: 'Verify Infrastructure'
+    runs-on: ubuntu-latest
+    needs: [terraform, create_resources]
+    if: ${{ github.event.inputs.action == 'apply' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify VPC
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs \
+            --filters "Name=tag:Name,Values=${{ github.event.inputs.environment || 'dev' }}-book-review-vpc" \
+            --query 'Vpcs[0].VpcId' \
+            --output text)
+          
+          if [ "$VPC_ID" != "None" ] && [ "$VPC_ID" != "" ]; then
+            echo "✅ VPC created successfully: $VPC_ID"
+          else
+            echo "❌ VPC creation failed"
+            exit 1
+          fi
+
+      - name: Verify ECS Cluster
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.environment || 'dev' }}-book-review-cluster"
+          CLUSTER_STATUS=$(aws ecs describe-clusters \
+            --clusters "$CLUSTER_NAME" \
+            --query 'clusters[0].status' \
+            --output text)
+          
+          if [ "$CLUSTER_STATUS" = "ACTIVE" ]; then
+            echo "✅ ECS Cluster created successfully: $CLUSTER_NAME"
+          else
+            echo "❌ ECS Cluster creation failed: $CLUSTER_STATUS"
+            exit 1
+          fi
+
+      - name: Verify RDS Instance
+        run: |
+          DB_IDENTIFIER="${{ github.event.inputs.environment || 'dev' }}-book-review-db"
+          DB_STATUS=$(aws rds describe-db-instances \
+            --db-instance-identifier "$DB_IDENTIFIER" \
+            --query 'DBInstances[0].DBInstanceStatus' \
+            --output text)
+          
+          if [ "$DB_STATUS" = "available" ]; then
+            echo "✅ RDS Instance created successfully: $DB_IDENTIFIER"
+          else
+            echo "❌ RDS Instance creation failed: $DB_STATUS"
+            exit 1
+          fi
+
+      - name: Verify ElastiCache
+        run: |
+          REDIS_ID="${{ github.event.inputs.environment || 'dev' }}-book-review-redis"
+          REDIS_STATUS=$(aws elasticache describe-replication-groups \
+            --replication-group-id "$REDIS_ID" \
+            --query 'ReplicationGroups[0].Status' \
+            --output text)
+          
+          if [ "$REDIS_STATUS" = "available" ]; then
+            echo "✅ ElastiCache Redis created successfully: $REDIS_ID"
+          else
+            echo "❌ ElastiCache Redis creation failed: $REDIS_STATUS"
+            exit 1
+          fi
+
+      - name: Verify Application Load Balancer
+        run: |
+          ALB_NAME="${{ github.event.inputs.environment || 'dev' }}-book-review-alb"
+          ALB_STATUS=$(aws elbv2 describe-load-balancers \
+            --names "$ALB_NAME" \
+            --query 'LoadBalancers[0].State.Code' \
+            --output text)
+          
+          if [ "$ALB_STATUS" = "active" ]; then
+            echo "✅ Application Load Balancer created successfully: $ALB_NAME"
+          else
+            echo "❌ Application Load Balancer creation failed: $ALB_STATUS"
+            exit 1
+          fi
+
+  # Job 4: Output Summary
+  output_summary:
+    name: 'Infrastructure Summary'
+    runs-on: ubuntu-latest
+    needs: [terraform, create_resources, verify_infrastructure]
+    if: always()
+    
+    steps:
+      - name: Infrastructure Deployment Summary
+        run: |
+          echo "## 🏗️ Infrastructure Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Environment:** ${{ github.event.inputs.environment || 'dev' }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Region:** ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ needs.verify_infrastructure.result == 'success' && '✅ Deployed Successfully' || '❌ Deployment Failed' }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Resources Created:" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ VPC with public/private subnets" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ ECS Fargate cluster" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ RDS PostgreSQL instance" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ ElastiCache Redis cluster" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Application Load Balancer" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ CloudWatch monitoring and alerting" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ ECR repositories for Docker images" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ AWS Secrets Manager for credentials" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ S3 bucket for application assets" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Next Steps:" >> $GITHUB_STEP_SUMMARY
+          echo "1. Configure GitHub Secrets for deployment pipeline" >> $GITHUB_STEP_SUMMARY
+          echo "2. Run the application deployment pipeline" >> $GITHUB_STEP_SUMMARY
+          echo "3. Monitor infrastructure health via CloudWatch" >> $GITHUB_STEP_SUMMARY
+
+      - name: Notify Success
+        if: needs.verify_infrastructure.result == 'success'
+        run: |
+          echo "## 🎉 Infrastructure Ready!" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Your Book Review Platform infrastructure is now ready for application deployment." >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Important Information:**" >> $GITHUB_STEP_SUMMARY
+          echo "- ECS Cluster: ${{ needs.terraform.outputs.ecs_cluster_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- ALB DNS: ${{ needs.terraform.outputs.alb_dns_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Database: ${{ needs.terraform.outputs.db_endpoint }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Redis: ${{ needs.terraform.outputs.redis_endpoint }}" >> $GITHUB_STEP_SUMMARY
+
+      - name: Notify Failure
+        if: needs.verify_infrastructure.result == 'failure'
+        run: |
+          echo "## ❌ Infrastructure Deployment Failed!" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "The infrastructure deployment has failed. Please check the logs above for details." >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Troubleshooting Steps:**" >> $GITHUB_STEP_SUMMARY
+          echo "1. Check AWS service status" >> $GITHUB_STEP_SUMMARY
+          echo "2. Verify AWS credentials and permissions" >> $GITHUB_STEP_SUMMARY
+          echo "3. Review Terraform plan and apply logs" >> $GITHUB_STEP_SUMMARY
+          echo "4. Check CloudWatch logs for service errors" >> $GITHUB_STEP_SUMMARY

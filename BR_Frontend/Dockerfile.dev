@@ -1,0 +1,29 @@
+FROM node:18-alpine
+
+# Set working directory
+WORKDIR /app
+
+# Install dependencies for development
+RUN apk add --no-cache git
+
+# Copy package files
+COPY package*.json ./
+
+# Install dependencies
+RUN npm ci
+
+# Copy source code
+COPY . .
+
+# Expose port
+EXPOSE 5173
+
+# Set environment variables
+ENV NODE_ENV=development
+ENV VITE_API_BASE_URL=http://localhost:3000/api
+ENV VITE_APP_NAME="Book Review Platform (Dev)"
+ENV VITE_ENABLE_DEBUG=true
+ENV VITE_ENABLE_MOCK_DATA=true
+
+# Start development server
+CMD ["npm", "run", "dev"]

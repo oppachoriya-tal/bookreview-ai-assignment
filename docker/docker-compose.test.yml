@@ -1,0 +1,70 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database (Test)
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: book-review-postgres-test
+    environment:
+      POSTGRES_DB: book_review_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+    networks:
+      - book-review-test-network
+    restart: unless-stopped
+
+  # Redis Cache (Test)
+  redis-test:
+    image: redis:7-alpine
+    container_name: book-review-redis-test
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_test_data:/data
+    networks:
+      - book-review-test-network
+    restart: unless-stopped
+
+  # Backend Tests
+  backend-test:
+    build:
+      context: ./BR_Backend
+      dockerfile: Dockerfile.test
+    environment:
+      - NODE_ENV=test
+      - DATABASE_URL=postgresql://postgres:password@postgres-test:5432/book_review_test
+      - REDIS_URL=redis://redis-test:6379
+      - JWT_SECRET=test-jwt-secret
+      - JWT_REFRESH_SECRET=test-refresh-secret
+    depends_on:
+      - postgres-test
+      - redis-test
+    networks:
+      - book-review-test-network
+    command: npm run test
+
+  # Frontend Tests
+  frontend-test:
+    build:
+      context: ./BR_Frontend
+      dockerfile: Dockerfile
+    environment:
+      - NODE_ENV=test
+      - CI=true
+    networks:
+      - book-review-test-network
+    command: npm run test
+
+volumes:
+  postgres_test_data:
+    driver: local
+  redis_test_data:
+    driver: local
+
+networks:
+  book-review-test-network:
+    driver: bridge
